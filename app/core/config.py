@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     kafka_xai_trigger_topic: str = "xai-trigger-events"
     kafka_concept_drift_trigger_topic: str = "concept-drift-trigger-events"
     kafka_concept_drift_topic: str = "concept-drift-complete-events"
+    kafka_etd_hub_import_topic: str = "etd-hub-import-events"
 
     # Bundled static project documents (PDFs in image under /app/static_docs)
     static_docs_dir: Optional[str] = None

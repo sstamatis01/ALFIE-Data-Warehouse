@@ -382,6 +382,42 @@ class KafkaProducerService:
         except Exception as e:
             logger.warning(f"Failed to send concept drift completion event: {e}")
 
+    async def send_etd_hub_import_event(self, record: Dict[str, Any]) -> bool:
+        """Tell subscribers that an ETD-Hub export was saved. Returns False if Kafka is down."""
+        if not self.producer:
+            logger.warning("Kafka producer not initialized; skipping ETD-Hub import event")
+            return False
+
+        payload = {
+            "event_type": "etd-hub-import",
+            "event_id": record["import_id"],
+            "timestamp": record["created_at"],
+            "import_id": record["import_id"],
+            "version": record["version"],
+            "uploaded_by": record["uploaded_by"],
+            "source": record["source"],
+            "filename": record.get("filename"),
+            "clear_existing": record["clear_existing"],
+            "collections": record["collections"],
+            "counts": record["counts"],
+            "total_imported": record["total_imported"],
+        }
+        try:
+            await self.producer.send_and_wait(
+                settings.kafka_etd_hub_import_topic,
+                value=payload,
+                key=record["import_id"],
+            )
+            logger.info(
+                "ETD-Hub import event sent import_id=%s version=%s",
+                record["import_id"],
+                record["version"],
+            )
+            return True
+        except Exception as e:
+            logger.warning(f"Failed to send ETD-Hub import event: {e}")
+            return False
+
 
 kafka_producer_service = KafkaProducerService()
 

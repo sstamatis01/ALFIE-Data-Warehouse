@@ -64,7 +64,15 @@ async def maybe_seed_etd_hub_from_excel() -> dict | None:
 
     logger.info("Seeding ETD-Hub from %s", seed_path)
     results = await importer.import_from_excel_path(
-        str(seed_path), clear_existing=False
+        str(seed_path),
+        clear_existing=False,
+        audit={
+            "uploaded_by": "system-seed",
+            "source": "seed",
+            "filename": seed_path.name,
+            "collection_suffix": None,
+            "version": None,
+        },
     )
     total = sum(results.values())
     logger.info("ETD-Hub auto-seed completed: %s records (%s)", total, results)

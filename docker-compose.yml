@@ -149,6 +149,7 @@ services:
       MINIO_BUCKET_NAME: data-warehouse
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_DATASET_TOPIC: dataset-events
+      KAFKA_ETD_HUB_IMPORT_TOPIC: etd-hub-import-events
       KAFKA_GROUP_ID: data-warehouse-group
       KAFKA_AUTO_OFFSET_RESET: earliest
     depends_on:

@@ -1,8 +1,17 @@
-from fastapi import APIRouter, HTTPException, UploadFile, File
-from typing import Dict, Any, List
+from fastapi import APIRouter, HTTPException, UploadFile, File, Query
+from typing import Dict, Any, List, Optional
 import json
 import logging
+import uuid
 from datetime import datetime, timezone
+
+from ..core.config import settings
+from ..services.etd_hub_collections import (
+    ENTITY_COLLECTIONS,
+    IMPORTS_COLLECTION,
+    etd_collection_names,
+)
+from ..services.kafka_service import kafka_producer_service
 
 from ..models.etd_hub import (
     Theme, Document, Question, Answer, Vote, Expert,
@@ -24,17 +33,28 @@ class ETDHubDataImporter:
         self.answers_collection = None
         self.votes_collection = None
         self.experts_collection = None
+        self.imports_collection = None
+        self.collection_names: Dict[str, str] = dict(ENTITY_COLLECTIONS)
+        self.last_audit: Optional[Dict[str, Any]] = None
 
     async def initialize(self):
-        """Initialize collections"""
+        """Bind the live ETD-Hub collections."""
+        await self.bind_collections(None)
+
+    async def bind_collections(self, collection_suffix: Optional[str]) -> Dict[str, str]:
+        """Point this importer at the live collections or a named parallel set."""
         from ..core.database import get_database
+        names = etd_collection_names(collection_suffix)
         db = get_database()
-        self.themes_collection = db.etd_themes
-        self.documents_collection = db.etd_documents
-        self.questions_collection = db.etd_questions
-        self.answers_collection = db.etd_answers
-        self.votes_collection = db.etd_votes
-        self.experts_collection = db.etd_experts
+        self.collection_names = names
+        self.themes_collection = db[names["themes"]]
+        self.documents_collection = db[names["documents"]]
+        self.questions_collection = db[names["questions"]]
+        self.answers_collection = db[names["answers"]]
+        self.votes_collection = db[names["votes"]]
+        self.experts_collection = db[names["experts"]]
+        self.imports_collection = db[IMPORTS_COLLECTION]
+        return names
 
     def parse_created_at(self, date_str: str) -> datetime:
         """Parse ISO date string to datetime object"""
@@ -327,9 +347,56 @@ class ETDHubDataImporter:
         
         logger.info("Existing data cleared")
 
-    async def import_data(self, data: Dict[str, Any], clear_existing: bool = True) -> Dict[str, int]:
-        """Import all ETD-Hub data"""
+    async def _next_version_number(self) -> int:
+        latest = await self.imports_collection.find_one(sort=[("version_number", -1)])
+        return int((latest or {}).get("version_number") or 0) + 1
+
+    async def _record_import(
+        self,
+        *,
+        results: Dict[str, int],
+        clear_existing: bool,
+        audit: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Store who saved this export, when, and which collections received it."""
+        audit = audit or {}
+        version_number = await self._next_version_number()
+        requested = (audit.get("version") or "").strip()
+        record = {
+            "import_id": str(uuid.uuid4()),
+            "version_number": version_number,
+            "version": requested or f"v{version_number}",
+            "uploaded_by": (audit.get("uploaded_by") or "unspecified").strip() or "unspecified",
+            "source": audit.get("source") or "unknown",
+            "filename": audit.get("filename"),
+            "clear_existing": clear_existing,
+            "collection_suffix": audit.get("collection_suffix") or None,
+            "collections": dict(self.collection_names),
+            "counts": results,
+            "total_imported": sum(results.values()),
+            "created_at": datetime.now(tz=timezone.utc).isoformat(),
+        }
+        await self.imports_collection.insert_one(dict(record))
+        published = await kafka_producer_service.send_etd_hub_import_event(record)
+        record["kafka_published"] = published
+        await self.imports_collection.update_one(
+            {"import_id": record["import_id"]},
+            {"$set": {"kafka_published": published}},
+        )
+        self.last_audit = record
+        return record
+
+    async def import_data(
+        self,
+        data: Dict[str, Any],
+        clear_existing: bool = True,
+        audit: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, int]:
+        """Import all ETD-Hub data into the collections selected by audit.collection_suffix."""
         try:
+            suffix = (audit or {}).get("collection_suffix")
+            await self.bind_collections(suffix)
+
             if clear_existing:
                 await self.clear_existing_data()
             
@@ -351,6 +418,7 @@ class ETDHubDataImporter:
             
             total_imported = sum(results.values())
             logger.info(f"Import completed! Total records imported: {total_imported}")
+            await self._record_import(results=results, clear_existing=clear_existing, audit=audit)
             
             return results
             
@@ -359,22 +427,81 @@ class ETDHubDataImporter:
             raise
 
     async def import_from_excel_path(
-        self, path: str, clear_existing: bool = True
+        self,
+        path: str,
+        clear_existing: bool = True,
+        audit: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, int]:
         """Import ETD-Hub data from an export-format Excel file."""
         data = load_excel_to_import_dict(path)
         if not data:
             raise ValueError(f"No importable ETD-Hub sheets in {path}")
-        return await self.import_data(data, clear_existing=clear_existing)
+        return await self.import_data(data, clear_existing=clear_existing, audit=audit)
+
+    async def list_imports(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Newest import records first. The registry itself is not versioned away."""
+        await self.bind_collections(None)
+        cursor = self.imports_collection.find({}, {"_id": 0}).sort("version_number", -1).limit(limit)
+        return await cursor.to_list(length=limit)
 
 
 # Global importer instance
 importer = ETDHubDataImporter()
 
 
+def _audit_kwargs(
+    uploaded_by: str,
+    source: str,
+    filename: Optional[str],
+    collection_suffix: Optional[str],
+    version: Optional[str],
+) -> Dict[str, Any]:
+    return {
+        "uploaded_by": uploaded_by,
+        "source": source,
+        "filename": filename,
+        "collection_suffix": collection_suffix,
+        "version": version,
+    }
+
+
+def _import_response(message: str, results: Dict[str, int]) -> Dict[str, Any]:
+    audit = importer.last_audit or {}
+    return {
+        "message": message,
+        "results": results,
+        "total_imported": sum(results.values()),
+        "import_id": audit.get("import_id"),
+        "version": audit.get("version"),
+        "uploaded_by": audit.get("uploaded_by"),
+        "created_at": audit.get("created_at"),
+        "collections": audit.get("collections"),
+        "kafka_topic": settings.kafka_etd_hub_import_topic,
+        "kafka_published": audit.get("kafka_published", False),
+    }
+
+
+@router.get("/history")
+async def list_import_history(limit: int = Query(50, ge=1, le=200)):
+    """List ETD-Hub import versions, newest first."""
+    try:
+        imports = await importer.list_imports(limit=limit)
+        return {"imports": imports, "count": len(imports)}
+    except Exception as e:
+        logger.error(f"Failed to list ETD-Hub imports: {e}")
+        raise HTTPException(status_code=500, detail="Failed to list ETD-Hub imports")
+
+
 @router.post("/upload-excel")
 async def import_from_excel_file(
-    file: UploadFile = File(...), clear_existing: bool = True
+    file: UploadFile = File(...),
+    clear_existing: bool = True,
+    uploaded_by: str = Query(..., min_length=1, max_length=200, description="Who is saving this export"),
+    collection_suffix: Optional[str] = Query(
+        None,
+        description="Write etd_themes_<suffix> and the other five collections instead of replacing the live set",
+    ),
+    version: Optional[str] = Query(None, max_length=40, description="Optional version label; otherwise v1, v2, ..."),
 ):
     """Import ETD-Hub data from an Excel file (same format as GET /etd-hub/export/excel)."""
     import tempfile
@@ -398,16 +525,16 @@ async def import_from_excel_file(
 
         try:
             results = await importer.import_from_excel_path(
-                tmp_path, clear_existing=clear_existing
+                tmp_path,
+                clear_existing=clear_existing,
+                audit=_audit_kwargs(
+                    uploaded_by, "excel", file.filename, collection_suffix, version
+                ),
             )
         finally:
             os.unlink(tmp_path)
 
-        return {
-            "message": "Data imported successfully from Excel",
-            "results": results,
-            "total_imported": sum(results.values()),
-        }
+        return _import_response("Data imported successfully from Excel", results)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -418,7 +545,13 @@ async def import_from_excel_file(
 
 
 @router.post("/upload-json")
-async def import_from_json_file(file: UploadFile = File(...), clear_existing: bool = True):
+async def import_from_json_file(
+    file: UploadFile = File(...),
+    clear_existing: bool = True,
+    uploaded_by: str = Query(..., min_length=1, max_length=200, description="Who is saving this export"),
+    collection_suffix: Optional[str] = Query(None),
+    version: Optional[str] = Query(None, max_length=40),
+):
     """Import ETD-Hub data from uploaded JSON file"""
     try:
         if not file.filename.endswith('.json'):
@@ -432,37 +565,43 @@ async def import_from_json_file(file: UploadFile = File(...), clear_existing: bo
         await importer.initialize()
         
         # Import data
-        results = await importer.import_data(data, clear_existing=clear_existing)
+        results = await importer.import_data(
+            data,
+            clear_existing=clear_existing,
+            audit=_audit_kwargs(uploaded_by, "json_file", file.filename, collection_suffix, version),
+        )
         
-        return {
-            "message": "Data imported successfully",
-            "results": results,
-            "total_imported": sum(results.values())
-        }
+        return _import_response("Data imported successfully", results)
         
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Invalid JSON file")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Import failed: {e}")
         raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
 
 
 @router.post("/import-data")
-async def import_from_data(data: Dict[str, Any], clear_existing: bool = True):
+async def import_from_data(
+    data: Dict[str, Any],
+    clear_existing: bool = True,
+    uploaded_by: str = Query(..., min_length=1, max_length=200, description="Who is saving this export"),
+    collection_suffix: Optional[str] = Query(None),
+    version: Optional[str] = Query(None, max_length=40),
+):
     """Import ETD-Hub data from JSON data in request body"""
     try:
-        # Initialize importer
-        await importer.initialize()
+        results = await importer.import_data(
+            data,
+            clear_existing=clear_existing,
+            audit=_audit_kwargs(uploaded_by, "json_body", None, collection_suffix, version),
+        )
         
-        # Import data
-        results = await importer.import_data(data, clear_existing=clear_existing)
+        return _import_response("Data imported successfully", results)
         
-        return {
-            "message": "Data imported successfully",
-            "results": results,
-            "total_imported": sum(results.values())
-        }
-        
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Import failed: {e}")
         raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")

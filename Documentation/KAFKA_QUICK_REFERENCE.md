@@ -11,6 +11,7 @@
 | 5 | `automl-events` | DW API | Agentic Core | Model uploaded |
 | 6 | `xai-trigger-events` | Agentic Core | XAI Consumer | User requests XAI |
 | 7 | `xai-events` | DW API | Agentic Core | XAI report saved |
+| 8 | `etd-hub-import-events` | DW API | Any subscriber | ETD-Hub export saved (`POST /etd-hub/import/...`) |
 
 ---
 

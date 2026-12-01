@@ -36,7 +36,7 @@ ETD_HUB_AUTO_SEED=false
 **API:**
 
 ```bash
-curl -X POST "http://localhost:8000/etd-hub/import/upload-excel?clear_existing=true" \
+curl -X POST "http://localhost:8000/etd-hub/import/upload-excel?clear_existing=true&uploaded_by=your-name" \
   -H "accept: application/json" \
   -F "file=@etd_hub_init/etd_hub_seed.xlsx"
 ```

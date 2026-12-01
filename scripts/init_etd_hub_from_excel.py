@@ -31,9 +31,12 @@ DEFAULT_FILE = REPO_ROOT / "etd_hub_init" / "etd_hub_seed.xlsx"
 DEFAULT_API = os.getenv("API_BASE", "http://localhost:8000")
 
 
-def import_via_api(api_base: str, excel_path: Path, clear_existing: bool) -> int:
+def import_via_api(api_base: str, excel_path: Path, clear_existing: bool, uploaded_by: str) -> int:
     url = f"{api_base.rstrip('/')}/etd-hub/import/upload-excel"
-    params = {"clear_existing": str(clear_existing).lower()}
+    params = {
+        "clear_existing": str(clear_existing).lower(),
+        "uploaded_by": uploaded_by,
+    }
     with excel_path.open("rb") as f:
         r = requests.post(
             url,
@@ -47,7 +50,7 @@ def import_via_api(api_base: str, excel_path: Path, clear_existing: bool) -> int
     return body.get("total_imported", 0)
 
 
-async def import_direct(excel_path: Path, clear_existing: bool) -> int:
+async def import_direct(excel_path: Path, clear_existing: bool, uploaded_by: str) -> int:
     from app.api.etd_hub_import import importer
     from app.core.database import connect_to_mongo, close_mongo_connection
 
@@ -55,7 +58,15 @@ async def import_direct(excel_path: Path, clear_existing: bool) -> int:
     try:
         await importer.initialize()
         results = await importer.import_from_excel_path(
-            str(excel_path), clear_existing=clear_existing
+            str(excel_path),
+            clear_existing=clear_existing,
+            audit={
+                "uploaded_by": uploaded_by,
+                "source": "excel",
+                "filename": excel_path.name,
+                "collection_suffix": None,
+                "version": None,
+            },
         )
         total = sum(results.values())
         logger.info("Imported %s records: %s", total, results)
@@ -74,6 +85,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Do not clear existing ETD-Hub collections before import",
     )
+    p.add_argument(
+        "--uploaded-by",
+        default="init-script",
+        help="Name stored on the import record and Kafka event",
+    )
     return p.parse_args()
 
 
@@ -86,9 +102,9 @@ def main() -> int:
     clear_existing = not args.no_clear
     try:
         if args.direct:
-            total = asyncio.run(import_direct(args.file, clear_existing))
+            total = asyncio.run(import_direct(args.file, clear_existing, args.uploaded_by))
         else:
-            total = import_via_api(args.api_base, args.file, clear_existing)
+            total = import_via_api(args.api_base, args.file, clear_existing, args.uploaded_by)
     except requests.RequestException as e:
         logger.error("API import failed (is the stack up at %s?): %s", args.api_base, e)
         return 1

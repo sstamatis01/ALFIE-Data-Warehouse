@@ -124,6 +124,21 @@ The following MongoDB collections are created:
 - `etd_votes` - Vote data
 - `etd_experts` - Expert data
 - `etd_documents` - Document data
+- `etd_hub_imports` - One record per export save (who, when, version, target collections)
+
+## Import versions and Kafka
+
+`POST /etd-hub/documents` inserts one forum document into `etd_documents`. It does not load an export.
+
+An Excel or JSON export is saved by:
+
+- `POST /etd-hub/import/upload-excel`
+- `POST /etd-hub/import/upload-json`
+- `POST /etd-hub/import/import-data`
+
+Each call requires `uploaded_by`. With no `collection_suffix`, rows go into the live collections above (`clear_existing=true` replaces them). With `collection_suffix=review_2026_12`, the same six collections are created with that suffix (`etd_themes_review_2026_12`, and so on) and the live collections stay as they are. `GET /etd-hub/themes` and the other read endpoints keep reading the live collections.
+
+Every save is appended to `etd_hub_imports` (`GET /etd-hub/import/history`) and published to Kafka topic `etd-hub-import-events`. The message names the version, the caller, the counts, and the collections that were written. Kafka auto-creates the topic on the first message. A Kafka outage does not undo the Mongo save; `kafka_published` on the history row is then false.
 
 ## Usage Examples
 
