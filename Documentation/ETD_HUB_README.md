@@ -136,7 +136,7 @@ An Excel or JSON export is saved by:
 - `POST /etd-hub/import/upload-json`
 - `POST /etd-hub/import/import-data`
 
-Each call requires `uploaded_by`. With no `collection_suffix`, rows go into the live collections above (`clear_existing=true` replaces them). With `collection_suffix=review_2026_12`, the same six collections are created with that suffix (`etd_themes_review_2026_12`, and so on) and the live collections stay as they are. `GET /etd-hub/themes` and the other read endpoints keep reading the live collections.
+Each call requires `uploaded_by`. With no `collection_suffix`, rows go into the live collections above (`clear_existing=true` replaces them). With `collection_suffix=export_2026_12`, the same six collections are also kept as a snapshot (`etd_themes_export_2026_12`, and so on). After the snapshot is written, those six collections are copied onto the live names. `GET /etd-hub/themes`, `GET /etd-hub/export/excel`, and the other read endpoints keep reading the live names, so they return that latest import. A restart promotes an import that was saved before this copy existed, once. A later import replaces the live forum again. Posts made through the ETD-Hub write endpoints after that stay until the next import.
 
 Every save is appended to `etd_hub_imports` (`GET /etd-hub/import/history`) and published to Kafka topic `etd-hub-import-events`. The message names the version, the caller, the counts, and the collections that were written. Kafka auto-creates the topic on the first message. A Kafka outage does not undo the Mongo save; `kafka_published` on the history row is then false.
 

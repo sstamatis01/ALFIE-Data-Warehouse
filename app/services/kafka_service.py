@@ -401,6 +401,7 @@ class KafkaProducerService:
             "collections": record["collections"],
             "counts": record["counts"],
             "total_imported": record["total_imported"],
+            "live_promoted": record.get("live_promoted", False),
         }
         try:
             await self.producer.send_and_wait(

@@ -66,6 +66,12 @@ async def lifespan(app: FastAPI):
         await xai_report_service.initialize()
         await etd_hub_service.initialize()
         try:
+            promoted_id = await etd_hub_import.importer.promote_latest_import_to_live()
+            if promoted_id:
+                logger.info("ETD-Hub latest import is now the live forum: %s", promoted_id)
+        except Exception as promote_error:
+            logger.warning("ETD-Hub live promotion skipped due to error: %s", promote_error)
+        try:
             seed_results = await maybe_seed_etd_hub_from_excel()
             if seed_results:
                 logger.info("ETD-Hub seeded on startup: %s", seed_results)

@@ -11,6 +11,7 @@ from ..services.etd_hub_collections import (
     IMPORTS_COLLECTION,
     etd_collection_names,
 )
+from ..services.etd_hub_live_sync import copy_snapshot_onto_live
 from ..services.kafka_service import kafka_producer_service
 
 from ..models.etd_hub import (
@@ -54,6 +55,7 @@ class ETDHubDataImporter:
         self.votes_collection = db[names["votes"]]
         self.experts_collection = db[names["experts"]]
         self.imports_collection = db[IMPORTS_COLLECTION]
+        self._db = db
         return names
 
     def parse_created_at(self, date_str: str) -> datetime:
@@ -375,6 +377,7 @@ class ETDHubDataImporter:
             "counts": results,
             "total_imported": sum(results.values()),
             "created_at": datetime.now(tz=timezone.utc).isoformat(),
+            "live_promoted": True,
         }
         await self.imports_collection.insert_one(dict(record))
         published = await kafka_producer_service.send_etd_hub_import_event(record)
@@ -418,8 +421,9 @@ class ETDHubDataImporter:
             
             total_imported = sum(results.values())
             logger.info(f"Import completed! Total records imported: {total_imported}")
+            await copy_snapshot_onto_live(self._db, self.collection_names)
             await self._record_import(results=results, clear_existing=clear_existing, audit=audit)
-            
+
             return results
             
         except Exception as e:
@@ -437,6 +441,30 @@ class ETDHubDataImporter:
         if not data:
             raise ValueError(f"No importable ETD-Hub sheets in {path}")
         return await self.import_data(data, clear_existing=clear_existing, audit=audit)
+
+    async def promote_latest_import_to_live(self) -> Optional[str]:
+        """Copy the newest saved snapshot onto the live collections, once.
+
+        Imports recorded before this promotion existed have no live_promoted
+        flag. The next API startup applies that latest row, which is how the
+        December 2026 snapshot becomes what the read endpoints return.
+        """
+        await self.bind_collections(None)
+        latest = await self.imports_collection.find_one(sort=[("version_number", -1)])
+        if not latest or latest.get("live_promoted"):
+            return None
+        source = latest.get("collections") or {}
+        await copy_snapshot_onto_live(self._db, source)
+        await self.imports_collection.update_one(
+            {"import_id": latest["import_id"]},
+            {"$set": {"live_promoted": True}},
+        )
+        logger.info(
+            "Promoted ETD-Hub import %s version %s onto the live collections",
+            latest.get("import_id"),
+            latest.get("version"),
+        )
+        return latest.get("import_id")
 
     async def list_imports(self, limit: int = 50) -> List[Dict[str, Any]]:
         """Newest import records first. The registry itself is not versioned away."""
@@ -499,7 +527,7 @@ async def import_from_excel_file(
     uploaded_by: str = Query(..., min_length=1, max_length=200, description="Who is saving this export"),
     collection_suffix: Optional[str] = Query(
         None,
-        description="Write etd_themes_<suffix> and the other five collections instead of replacing the live set",
+        description="Also keep etd_themes_<suffix> and the other five collections. The import is then copied onto the live collections",
     ),
     version: Optional[str] = Query(None, max_length=40, description="Optional version label; otherwise v1, v2, ..."),
 ):
