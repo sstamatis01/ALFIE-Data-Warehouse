@@ -19,6 +19,13 @@ GET /bias-reports/{user_id}/{dataset_id}/pdf?version=v2&include_transformation=t
 
 `200` is `application/pdf`. A missing bias report is `404`. A render failure is `500`.
 
+The same report is available as HTML for a phone WebView. Replace `/pdf` with `/html`. The query parameters are the same, and the response is `text/html`. On a wide screen the page stays an A4 column. At 720px and narrower the columns stack and the wide tables scroll sideways. The PDF is unchanged.
+
+```http
+GET /bias-reports/{user_id}/{dataset_id}/html?version=v2&include_transformation=true
+GET /bias-reports/model-audit/{user_id}/{model_id}/html
+```
+
 The transformation report is resolved in this order:
 
 1. `report.mitigation.mitigated_dataset_version` → transformation report for that version

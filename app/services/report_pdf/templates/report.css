@@ -98,3 +98,36 @@ table.mxt { width: 100%; border-collapse: separate; border-spacing: 2px; font-si
 .mxt td.small { opacity: .85; }
 ul.cav { margin: 1mm 0 0 4mm; padding: 0; font-size: 8pt; } ul.cav li { margin-bottom: .8mm; }
 table.gls { width: 100%; border-collapse: collapse; font-size: 7.6pt; } .gls td { width: 50%; vertical-align: top; padding: 1.1mm 2mm 1.1mm 0; border-bottom: 1px solid #E9ECEF; }
+
+/* Screen only. WeasyPrint prints with media type "print", so these rules never reach the PDF.
+   A wide browser keeps the A4 column. A phone stacks it. */
+@media screen {
+  body { max-width: 210mm; margin: 0 auto; padding: 12mm 12mm 16mm; background: #F4F6F8; }
+  .page { break-before: auto; }
+}
+@media screen and (max-width: 720px) {
+  body { max-width: none; padding: 4mm 4mm 10mm; font-size: 11pt; background: #fff; }
+  h1 { font-size: 18pt; }
+  .h2 { font-size: 13pt; }
+  .sec h2 { font-size: 15pt; }
+  .sub, .plain, .small, .alerts td, .checks td { font-size: 11pt; }
+  table.hdr, table.hdr tbody, table.hdr tr, table.hdr td,
+  table.status, table.status tbody, table.status tr, table.status td,
+  table.gls, table.gls tbody, table.gls tr, table.gls td {
+    display: block; width: auto !important; white-space: normal !important; text-align: left !important;
+  }
+  table.meta { margin-left: 0; font-size: 10.5pt; }
+  table.meta td { white-space: normal; padding-left: 0; }
+  .cnt { margin: 1.5mm 1.5mm 0 0; }
+  .tiles, .timeline { grid-template-columns: 1fr 1fr; }
+  .two-col, .gauges, .kv, .ph-grid { grid-template-columns: 1fr; }
+  table.card-h, table.card-h tbody, table.card-h tr, table.card-h td { display: block; width: auto !important; }
+  table.card-h td.r { white-space: normal; text-align: left; }
+  .edf b { float: none; display: block; }
+  .card, .tech { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table.mxt { min-width: 150mm; table-layout: auto; }
+  .mxt th.ml { width: auto; }
+  table.tbl.tiny, table.tbl.small { min-width: 240mm; }
+  table.ix { min-width: 130mm; }
+  svg { max-width: 100%; height: auto; }
+}

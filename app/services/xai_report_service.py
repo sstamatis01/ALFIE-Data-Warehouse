@@ -1,8 +1,8 @@
 import hashlib
+import json
 from typing import Optional, List
 from datetime import datetime, timezone
 from fastapi import UploadFile, HTTPException
-from ..core.database import get_database
 from ..core.minio_client import minio_client
 from ..models.xai_report import (
     XAIReportMetadata,
@@ -24,6 +24,7 @@ class XAIReportService:
 
     async def initialize(self):
         """Initialize the XAI report service"""
+        from ..core.database import get_database
         await minio_client.connect()
         self.client = minio_client.get_client()
         self.db = get_database()
@@ -42,6 +43,50 @@ class XAIReportService:
         """Generate organized path for XAI report with versioning"""
         # Format: xai_reports/{user_id}/{dataset_id}/{dataset_version}/{model_id}/{model_version}/{report_type}/{level}/report.html
         return f"xai_reports/{user_id}/{dataset_id}/{dataset_version}/{model_id}/{model_version}/{report_type}/{level}/report.html"
+
+    def generate_json_file_path(
+        self,
+        user_id: str,
+        dataset_id: str,
+        dataset_version: str,
+        model_id: str,
+        model_version: str,
+        report_type: str,
+        level: str
+    ) -> str:
+        """JSON artifact stored beside report.html for the same report version."""
+        html_path = self.generate_file_path(
+            user_id, dataset_id, dataset_version, model_id, model_version, report_type, level
+        )
+        return html_path[: -len("report.html")] + "report.json"
+
+    def _identity_query(self, report_data: XAIReportCreate) -> dict:
+        return {
+            "user_id": report_data.user_id,
+            "dataset_id": report_data.dataset_id,
+            "dataset_version": report_data.dataset_version,
+            "model_id": report_data.model_id,
+            "model_version": report_data.model_version,
+            "report_type": report_data.report_type,
+            "level": report_data.level,
+        }
+
+    def validate_json_artifact(self, filename: Optional[str], content_type: Optional[str], file_data: bytes) -> None:
+        """Reject a JSON upload before any HTML report or stored object is touched."""
+        if not filename or not str(filename).endswith(".json"):
+            raise HTTPException(status_code=400, detail="Only JSON files are supported")
+        media_type = (content_type or "").split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            raise HTTPException(
+                status_code=400,
+                detail="JSON report content type must be application/json",
+            )
+        try:
+            parsed = json.loads(file_data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise HTTPException(status_code=400, detail="XAI JSON report is not valid JSON")
+        if not isinstance(parsed, dict):
+            raise HTTPException(status_code=400, detail="XAI JSON report must be a JSON object")
 
     def calculate_file_hash(self, file_data: bytes) -> str:
         """Calculate MD5 hash of file data"""
@@ -77,15 +122,7 @@ class XAIReportService:
             file_hash = self.calculate_file_hash(file_data)
 
             # Check if report already exists (now includes versions)
-            existing_report = await self.collection.find_one({
-                "user_id": report_data.user_id,
-                "dataset_id": report_data.dataset_id,
-                "dataset_version": report_data.dataset_version,
-                "model_id": report_data.model_id,
-                "model_version": report_data.model_version,
-                "report_type": report_data.report_type,
-                "level": report_data.level
-            })
+            existing_report = await self.collection.find_one(self._identity_query(report_data))
 
             # Upload to MinIO
             from io import BytesIO
@@ -116,12 +153,16 @@ class XAIReportService:
             }
 
             if existing_report:
-                # Update existing report
+                # Update existing report. $set does not remove a JSON artifact
+                # that was stored before this HTML file arrived.
                 metadata["created_at"] = existing_report["created_at"]
                 await self.collection.update_one(
                     {"_id": existing_report["_id"]},
                     {"$set": metadata}
                 )
+                for key in ("json_file_path", "json_file_size", "json_file_hash"):
+                    if existing_report.get(key) is not None:
+                        metadata[key] = existing_report[key]
             else:
                 # Create new report
                 metadata["created_at"] = datetime.now(tz=timezone.utc)
@@ -134,6 +175,68 @@ class XAIReportService:
         except Exception as e:
             logger.error(f"Error uploading XAI report: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to upload XAI report: {str(e)}")
+
+    async def upload_json_report(
+        self,
+        file: UploadFile,
+        report_data: XAIReportCreate
+    ) -> XAIReportResponse:
+        """Store report.json on the same report document. Does not publish Kafka events."""
+        try:
+            file_data = await file.read()
+            self.validate_json_artifact(file.filename, file.content_type, file_data)
+            file_size = len(file_data)
+            json_file_path = self.generate_json_file_path(
+                report_data.user_id,
+                report_data.dataset_id,
+                report_data.dataset_version,
+                report_data.model_id,
+                report_data.model_version,
+                report_data.report_type,
+                report_data.level,
+            )
+            json_file_hash = self.calculate_file_hash(file_data)
+            identity = self._identity_query(report_data)
+            existing_report = await self.collection.find_one(identity)
+
+            from io import BytesIO
+            self.client.put_object(
+                bucket_name=self.bucket_name,
+                object_name=json_file_path,
+                data=BytesIO(file_data),
+                length=file_size,
+                content_type="application/json",
+            )
+            logger.info(f"XAI JSON report uploaded successfully: {json_file_path}")
+
+            json_fields = {
+                "json_file_path": json_file_path,
+                "json_file_size": file_size,
+                "json_file_hash": json_file_hash,
+                "updated_at": datetime.now(tz=timezone.utc),
+            }
+            if existing_report:
+                await self.collection.update_one(
+                    {"_id": existing_report["_id"]},
+                    {"$set": json_fields},
+                )
+            else:
+                document = {
+                    **identity,
+                    "custom_metadata": report_data.custom_metadata,
+                    "created_at": datetime.now(tz=timezone.utc),
+                    **json_fields,
+                }
+                await self.collection.insert_one(document)
+
+            stored = dict(await self.collection.find_one(identity))
+            stored.pop("_id", None)
+            return XAIReportResponse(**stored)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error uploading XAI JSON report: {e}")
+            raise HTTPException(status_code=500, detail=f"Failed to upload XAI JSON report: {str(e)}")
 
     async def get_report(
         self,
@@ -236,28 +339,26 @@ class XAIReportService:
             if not report:
                 return False
 
-            # Delete file from MinIO
-            try:
-                self.client.remove_object(self.bucket_name, report.file_path)
-                logger.info(f"Deleted XAI report file: {report.file_path}")
-            except Exception as e:
-                logger.warning(f"Failed to delete file from MinIO: {e}")
+            # Delete HTML and JSON artifacts. A missing object does not keep the other.
+            for object_path in (report.file_path, report.json_file_path):
+                if not object_path:
+                    continue
+                try:
+                    self.client.remove_object(self.bucket_name, object_path)
+                    logger.info(f"Deleted XAI report file: {object_path}")
+                except Exception as e:
+                    logger.warning(f"Failed to delete file from MinIO: {e}")
 
-            # Delete metadata from MongoDB
+            # Delete the same document whose files were removed.
             query = {
                 "user_id": user_id,
                 "dataset_id": dataset_id,
+                "dataset_version": report.dataset_version,
                 "model_id": model_id,
+                "model_version": report.model_version,
                 "report_type": report_type,
-                "level": level
+                "level": level,
             }
-            
-            # Add version filters if provided
-            if dataset_version:
-                query["dataset_version"] = dataset_version
-            if model_version:
-                query["model_version"] = model_version
-            
             result = await self.collection.delete_one(query)
             return result.deleted_count > 0
 

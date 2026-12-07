@@ -10,6 +10,8 @@ Each report comes in two expertise levels:
 - **Beginner**: Simplified explanations for non-technical users
 - **Expert**: Detailed technical analysis with statistics and metrics
 
+The same report can also store a JSON artifact beside the HTML file. Upload it to `POST /xai-reports/upload/{user_id}` with the same identity fields, `artifact_format=json`, and a `*.json` file of type `application/json`. The object is `xai_reports/{user_id}/{dataset_id}/{dataset_version}/{model_id}/{model_version}/{report_type}/{level}/report.json`. `file_path` stays on `report.html`. The document gains `json_file_path`, `json_file_size`, and `json_file_hash`. This upload does not send `xai-complete`. `GET .../view` remains the HTML report. `GET .../data` returns the raw JSON, or 404 when none is stored. Deleting the report removes both files.
+
 ## Architecture
 
 ### Storage Structure

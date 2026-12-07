@@ -28,6 +28,9 @@ class XAIReportMetadata(BaseModel):
     file_path: str = Field(..., description="Path to HTML file in MinIO")
     file_size: int = Field(..., description="File size in bytes")
     file_hash: Optional[str] = Field(None, description="MD5 hash of the file")
+    json_file_path: Optional[str] = Field(None, description="Path to the JSON artifact in MinIO")
+    json_file_size: Optional[int] = Field(None, description="JSON artifact size in bytes")
+    json_file_hash: Optional[str] = Field(None, description="MD5 hash of the JSON artifact")
     custom_metadata: Dict[str, Any] = Field(default_factory=dict, description="Custom metadata")
     created_at: datetime = Field(default_factory=lambda: datetime.now(tz=timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(tz=timezone.utc))
@@ -60,9 +63,12 @@ class XAIReportResponse(BaseModel):
     model_version: str
     report_type: ReportType
     level: ExpertiseLevel
-    file_path: str
-    file_size: int
+    file_path: Optional[str] = None
+    file_size: Optional[int] = None
     file_hash: Optional[str] = None
+    json_file_path: Optional[str] = None
+    json_file_size: Optional[int] = None
+    json_file_hash: Optional[str] = None
     custom_metadata: Dict[str, Any]
     created_at: datetime
     updated_at: datetime

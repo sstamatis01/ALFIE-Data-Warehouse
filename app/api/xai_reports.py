@@ -1,5 +1,5 @@
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Header, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from typing import List, Optional
 import logging
 
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/xai-reports", tags=["XAI Reports"])
 
 
-@router.post("/upload/{user_id}", response_model=XAIReportResponse)
+@router.post("/upload/{user_id}", response_model=XAIReportResponse, response_model_exclude_none=True)
 async def upload_xai_report(
     user_id: str,
     file: UploadFile = File(...),
@@ -26,29 +26,42 @@ async def upload_xai_report(
     model_version: str = Form(...),
     report_type: ReportType = Form(...),
     level: ExpertiseLevel = Form(...),
+    artifact_format: Optional[str] = Form(None),
     task_id: Optional[str] = Header(None, alias="X-Task-ID")
 ):
     """
-    Upload an XAI report HTML file
-    
+    Upload an XAI report HTML file, or the JSON artifact of the same report.
+
     - **user_id**: User ID (path parameter)
-    - **file**: HTML file containing the XAI explanation
+    - **file**: HTML file containing the XAI explanation, or a JSON artifact when artifact_format=json
     - **dataset_id**: Dataset ID
     - **model_id**: AI Model ID
     - **report_type**: Type of report (model_explanation or data_explanation)
     - **level**: Expertise level (beginner or expert)
+    - **artifact_format**: Omit or set to html for the HTML report. json stores report.json on the same record and does not emit xai-complete.
     """
-    try:
-        report_data = XAIReportCreate(
-            user_id=user_id,
-            dataset_id=dataset_id,
-            dataset_version=dataset_version,
-            model_id=model_id,
-            model_version=model_version,
-            report_type=report_type,
-            level=level
-        )
+    report_data = XAIReportCreate(
+        user_id=user_id,
+        dataset_id=dataset_id,
+        dataset_version=dataset_version,
+        model_id=model_id,
+        model_version=model_version,
+        report_type=report_type,
+        level=level
+    )
+    requested_format = (artifact_format or "html").strip().lower()
+    if requested_format == "json":
+        try:
+            return await xai_report_service.upload_json_report(file, report_data)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error uploading XAI JSON report: {e}")
+            raise HTTPException(status_code=500, detail="Failed to upload XAI JSON report")
+    if requested_format != "html":
+        raise HTTPException(status_code=400, detail="artifact_format must be html or json")
 
+    try:
         result = await xai_report_service.upload_report(file, report_data)
         
         # Send Kafka XAI completion event if task_id is provided
@@ -94,7 +107,7 @@ async def upload_xai_report(
         raise HTTPException(status_code=500, detail="Failed to upload XAI report")
 
 
-@router.get("/{user_id}/{dataset_id}/{model_id}", response_model=List[XAIReportResponse])
+@router.get("/{user_id}/{dataset_id}/{model_id}", response_model=List[XAIReportResponse], response_model_exclude_none=True)
 async def get_all_xai_reports(
     user_id: str,
     dataset_id: str,
@@ -115,7 +128,7 @@ async def get_all_xai_reports(
         raise HTTPException(status_code=500, detail="Failed to retrieve XAI reports")
 
 
-@router.get("/{user_id}/{dataset_id}/{model_id}/{report_type}/{level}", response_model=XAIReportResponse)
+@router.get("/{user_id}/{dataset_id}/{model_id}/{report_type}/{level}", response_model=XAIReportResponse, response_model_exclude_none=True)
 async def get_xai_report(
     user_id: str,
     dataset_id: str,
@@ -159,7 +172,7 @@ async def view_xai_report(
         user_id, dataset_id, model_id, report_type, level, dataset_version, model_version
     )
     
-    if not report:
+    if not report or not report.file_path:
         version_msg = ""
         if dataset_version or model_version:
             version_msg = f" for dataset v{dataset_version or 'latest'} and model v{model_version or 'latest'}"
@@ -169,6 +182,30 @@ async def view_xai_report(
     html_content = await xai_report_service.download_report(report.file_path)
     
     return HTMLResponse(content=html_content.decode('utf-8'))
+
+
+@router.get("/{user_id}/{dataset_id}/{model_id}/{report_type}/{level}/data")
+async def get_xai_report_data(
+    user_id: str,
+    dataset_id: str,
+    model_id: str,
+    report_type: ReportType,
+    level: ExpertiseLevel,
+    dataset_version: Optional[str] = Query(None, description="Dataset version (defaults to latest)"),
+    model_version: Optional[str] = Query(None, description="Model version (defaults to latest)")
+):
+    """Return the raw JSON artifact for this report. HTML stays on /view."""
+    report = await xai_report_service.get_report(
+        user_id, dataset_id, model_id, report_type, level, dataset_version, model_version
+    )
+    if not report or not report.json_file_path:
+        version_msg = ""
+        if dataset_version or model_version:
+            version_msg = f" for dataset v{dataset_version or 'latest'} and model v{model_version or 'latest'}"
+        raise HTTPException(status_code=404, detail=f"XAI JSON report not found{version_msg}")
+
+    json_content = await xai_report_service.download_report(report.json_file_path)
+    return Response(content=json_content, media_type="application/json")
 
 
 @router.delete("/{user_id}/{dataset_id}/{model_id}/{report_type}/{level}")
